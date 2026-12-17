@@ -72,7 +72,7 @@ Item {
   readonly property bool showBothTwins: savedState.twinMode === "both"
   // Nothing chosen yet: no boards in the settings and no keyboard picked.
   readonly property bool firstRun: !(settings.boards && settings.boards.length) && !savedState.custom
-                                   && !savedState.standard && !savedState.setupDone
+                                   && !savedState.standard && !savedState.via && !savedState.setupDone
   readonly property bool showWelcome: root.firstRun && !root.choosingLayout && root.mode === "" && !root.aside
   // The combo that opens this window, from the user's own bind, for the
   // "come back" hint.
@@ -109,6 +109,8 @@ Item {
     if (custom && custom.layout) out.push({ id: "custom", name: custom.name || "custom", kind: "file", layout: custom.layout, source: custom.source || "" })
     var std = savedState.standard
     if (std && std.layout) out.push({ id: "std", name: std.name || std.xkb, kind: "standard", layout: std.layout, xkb: std.xkb, variant: std.variant || "", description: std.description || "" })
+    var via = savedState.via
+    if (via && via.layout) out.push({ id: "via", name: layouts[via.layout] ? layouts[via.layout].name.replace(/ \(.*/, "") : via.layout, kind: "via", layout: via.layout })
     // Without any keymap, show this PC's own layout on a plain keyboard.
     if (!out.length) out.push({ id: "auto", name: root.osLayout.layout + (root.osLayout.variant ? " " + root.osLayout.variant : ""), kind: "standard", layout: "ansi-full", xkb: root.osLayout.layout, variant: root.osLayout.variant })
     return out
@@ -240,8 +242,8 @@ Item {
   function pickBoard() {
     var want = root.manualBoardId
     if (want && !boards.some(function(b) { return b.id === want })) want = ""
-    if (savedState.board === "custom" && savedState.pickedAt && savedState.pickedAt > root.lastSeenPick) {
-      want = "custom"
+    if ((savedState.board === "custom" || savedState.board === "via") && savedState.pickedAt && savedState.pickedAt > root.lastSeenPick) {
+      want = savedState.board
       root.lastSeenPick = savedState.pickedAt
     }
     root.selectBoard(want || root.defaultBoardId())
@@ -307,6 +309,8 @@ Item {
       keymapProc.command = ["xkbcli", "compile-keymap", "--layout", b.xkb || "us"].concat(b.variant ? ["--variant", b.variant] : [])
     } else if (b.kind === "git") {
       keymapProc.command = [root.helper, "keymap", root.expandHome(settings.repo), (settings.remote || "origin") + "/" + b.branch, settings.keymapPath || "config/corne.keymap"]
+    } else if (b.kind === "via") {
+      keymapProc.command = [root.helper, "via", b.layout]
     } else {
       keymapProc.command = ["cat", root.stateDir + "/custom.keymap"]
     }
@@ -341,13 +345,16 @@ Item {
     if (b && b.kind === "standard") {
       if (!root.layout) { root.keymap = null; return }
       parsed = Model.buildStandardKeymap(root.layout, Model.parseXkbKeymap(text), b.description || b.name)
+    } else if (b && b.kind === "via") {
+      if (!root.layout) { root.keymap = null; return }
+      parsed = Model.buildQmkKeymap(root.layout, text)
     } else {
       parsed = Model.parseKeymap(text)
     }
     if (parsed.error) { root.keymap = null; root.loadError = parsed.error; root.rebuild(); return }
     root.loadError = ""
     root.keymap = parsed
-    root.visibleLayers = Model.visibleLayerIndexes(parsed.layers, settings.hiddenLayers || [])
+    root.visibleLayers = Model.visibleLayerIndexes(parsed.layers, (settings.hiddenLayers || []).concat(parsed.emptyLayers || []))
     root.baseLayer = Model.baseLayerIndex(parsed.layers, settings.baseLayer, root.visibleLayers)
     if (root.layerIndex < 0 || root.layerIndex >= parsed.layers.length || root.visibleLayers.indexOf(root.layerIndex) < 0)
       root.layerIndex = root.baseLayer
@@ -394,8 +401,9 @@ Item {
       var sorted = k.binds.slice().sort(function(a, b) { return Model.comboRank(a.mods) - Model.comboRank(b.mods) })
       sorted.forEach(function(b) {
         if (filter && b.mods !== filter) return
-        var parts = root.comboParts(b, k)
-        rows.push({ type: "bind", bind: b, key: k.key, code: k.code, mods: b.mods, position: k.position, combo: parts.combo, alias: parts.alias, description: b.description })
+        var sender = Model.infoSending(k, b.key, b.code)
+        var parts = root.comboParts(b, sender)
+        rows.push({ type: "bind", bind: b, key: sender.key, code: sender.code, mods: b.mods, position: k.position, combo: parts.combo, alias: parts.alias, description: b.description })
         shown++
       })
     })
@@ -499,7 +507,7 @@ Item {
   function lookup(key, mods, code, position) {
     if (!root.ready || (!key && !code)) return
     var found = position !== undefined && position >= 0 && root.keys[position]
-      ? { layer: root.layerIndex, positions: [position], info: root.keys[position] }
+      ? { layer: root.layerIndex, positions: [position], info: Model.infoSending(root.keys[position], key, code) }
       : Model.locateKey(root.keymap, root.visibleLayers, root.layerIndex, key, code, mods)
     root.show(key, mods, code, found, null)
   }
@@ -828,13 +836,13 @@ Item {
 
   // Standard keyboards first: most people don't have a custom one.
   readonly property var chooserTypes: {
-    var standard = [], zmk = []
+    var standard = [], via = [], zmk = []
     root.layoutIds.forEach(function(id) {
       var l = root.layouts[id]
-      if (l) (l.kind === "standard" ? standard : zmk).push(id)
+      if (l) (l.kind === "standard" ? standard : l.kind === "via" ? via : zmk).push(id)
     })
     function byName(a, b) { return root.layouts[a].name.localeCompare(root.layouts[b].name) }
-    return standard.sort(byName).concat(zmk.sort(byName))
+    return standard.sort(byName).concat(via.sort(byName), zmk.sort(byName))
   }
   readonly property var xkbMatches: {
     var f = root.xkbFilter.toLowerCase()
@@ -855,6 +863,7 @@ Item {
   function chooseType(layoutId) {
     var l = root.layouts[layoutId]
     if (!l) return
+    if (l.kind === "via") { root.connectVia(layoutId); return }
     if (l.kind !== "standard") { root.pickFile(layoutId); return }
     root.chooserLayout = layoutId
     root.chooserStep = "xkb"
@@ -918,7 +927,20 @@ Item {
     Quickshell.execDetached([root.helper, "pick", layoutId])
   }
 
+  // The window holds the keyboard, so it steps out of the way for the
+  // password prompt; the helper opens it again.
+  function connectVia(layoutId) {
+    root.choosingLayout = false
+    root.dismiss()
+    Quickshell.execDetached([root.helper, "via-connect", layoutId])
+  }
+
   function reloadCustom() {
+    if (root.board && root.board.kind === "via") {
+      if (root.keymap && root.keymap.live) root.loadKeymap(false)
+      else root.connectVia(root.board.layout)
+      return
+    }
     reloadProc.running = true
   }
 
@@ -1221,10 +1243,10 @@ Item {
             }
             Pill {
                 compact: headerButtons.compact
-              visible: root.board && root.board.kind === "file"
+              visible: root.board && (root.board.kind === "file" || root.board.kind === "via")
               icon: "󰑓"
               text: ""
-              tooltip: strings.t("reload")
+              tooltip: strings.t(root.board && root.board.kind === "via" ? "reloadVia" : "reload")
               onClicked: root.reloadCustom()
             }
             Pill {
@@ -1821,6 +1843,7 @@ Item {
           visible: !!root.board
           text: !root.board ? "" : (root.board.kind === "git" ? root.board.branch
                                  : root.board.kind === "standard" ? (root.board.description || root.board.xkb + (root.board.variant ? " (" + root.board.variant + ")" : ""))
+                                 : root.board.kind === "via" ? (!root.keymap ? "" : root.keymap.live ? strings.t("viaLive") : strings.t("viaSaved").arg(root.keymap.savedAt))
                                  : (root.board.source || "")) + (root.layout ? "  ·  " + root.layout.name : "")
           color: root.foreground
           opacity: 0.4
@@ -1997,7 +2020,7 @@ Item {
                     topPadding: typeEntry.index === 0 ? 0 : Style.spacing.lg
                     bottomPadding: Style.spacing.sm
                     leftPadding: Style.spacing.md
-                    text: typeEntry.info.kind === "standard" ? strings.t("standardGroup") : strings.t("zmkGroup")
+                    text: typeEntry.info.kind === "standard" ? strings.t("standardGroup") : typeEntry.info.kind === "via" ? strings.t("viaGroup") : strings.t("zmkGroup")
                     color: root.accent
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption

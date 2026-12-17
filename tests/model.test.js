@@ -392,3 +392,79 @@ test("the trainer counts every combo for the same action", () => {
   assert.ok(!M.answers(live, pool[0], { key: "4", code: 13 }, 68))
   assert.deepEqual(M.questionBinds(live, pool[0]).map((b) => b.id), [0, 1])
 })
+
+// ------------------------------------------------------- QMK (VIA and Vial)
+
+const corneV4 = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "layouts", "corne-v4.json"), "utf8"))
+// A keymap as bin/via-read prints it: keys gives [row, col, keycode] per layer.
+const viaJson = (layers, more) => JSON.stringify(Object.assign({ via: 9, vial: 6, rows: 8, cols: 7, tapDances: [],
+  layers: layers.map((keys) => { const codes = Array(56).fill(0); keys.forEach(([r, c, code]) => { codes[r * 7 + c] = code }); return codes }) }, more))
+
+test("the Corne v4 layout names every matrix position once", () => {
+  assert.equal(corneV4.keys.length, 46)
+  assert.equal(new Set(corneV4.keys.map((k) => k.matrix.join())).size, 46)
+  for (const k of corneV4.keys) assert.ok(k.matrix[0] < corneV4.matrixRows && k.matrix[1] < corneV4.matrixCols)
+})
+
+test("classifies QMK keycodes", () => {
+  const layers = [{ label: "Base" }, { label: "Layer 1" }, { label: "Layer 2" }]
+  const is = (code, want) => { const got = M.classifyQmk(code, layers); for (const k in want) assert.equal(got[k], want[k], code.toString(16) + " " + k) }
+  is(0x0000, { kind: "none" })
+  is(0x0001, { kind: "trans" })
+  is(0x0014, { kind: "key", key: "q", label: "Q", code: 24 })
+  is(0x00e3, { kind: "mod", mods: M.MOD_SUPER })
+  is(0x00a9, { kind: "key", key: "xf86audioraisevolume" })
+  is(0x0226, { kind: "key", key: "9", mods: M.MOD_SHIFT, label: "(" })
+  is(0x1968, { kind: "key", key: "f13", mods: M.MOD_SUPER | M.MOD_CTRL, label: "Super+Ctrl+F13" })
+  is(0x0f14, { label: "Hyper+Q" })
+  is(0x0714, { label: "Meh+Q" })
+  is(0x2828, { key: "return", hold: "Super", holdMods: M.MOD_SUPER, mods: 0 })
+  is(0x422a, { key: "backspace", hold: "Layer 2" })
+  is(0x5221, { kind: "layer", label: "Layer 1", hold: "hold" })
+  is(0x52af, { kind: "mod", label: "Hyper", hold: "once" })
+  is(0x00d1, { kind: "fn", label: "Left click" })
+})
+
+test("a tap dance is its tap, and its double tap still counts", () => {
+  const keymap = M.buildQmkKeymap(corneV4, viaJson([[[0, 0, 0x5700], [0, 1, 0x14]]], { tapDances: [[0xae, 0, 0xab, 0]] }))
+  const info = M.layerInfos(keymap, 0)[0]
+  assert.equal(info.key, "xf86audioplay")
+  assert.equal(info.hold, "2× ⏭")
+  const list = M.parseHyprBinds([{ key: "XF86AudioNext", modmask: 0, has_description: true, description: "Next track" },
+                                 { key: "XF86AudioPlay", modmask: 0, has_description: true, description: "Play" }])
+  assert.deepEqual(M.unreachableBinds(keymap, [0], list), [])
+  const found = M.locateKey(keymap, [0], 0, "xf86audionext", 0, 0)
+  assert.deepEqual(found.positions, [0])
+  assert.equal(found.info.key, "xf86audionext")
+  const key = M.buildLayer(keymap, 0, 0, M.indexBinds(list))[0]
+  assert.deepEqual(key.binds.map((b) => b.description), ["Play", "Next track"])
+  assert.equal(M.infoSending(key, "xf86audionext", 0).label, "2× ⏭")
+})
+
+test("a key of its own wins from a double tap", () => {
+  const keymap = M.buildQmkKeymap(corneV4, viaJson([[[0, 0, 0x5700], [0, 1, 0xab]]], { tapDances: [[0xae, 0, 0xab, 0]] }))
+  const next = corneV4.keys.findIndex((k) => k.matrix.join() === "0,1")
+  assert.deepEqual(M.locateKey(keymap, [0], 0, "xf86audionext", 0, 0).positions, [next])
+})
+
+test("tap dances that name each other end", () => {
+  assert.equal(M.classifyQmk(0x5700, [], [[0x5701, 0, 0, 0], [0x5700, 0, 0, 0]]).label, "TD 0")
+})
+
+test("reads a VIA keymap in layout order, hides empty layers and refuses old firmware", () => {
+  const keymap = M.buildQmkKeymap(corneV4, viaJson([[[0, 0, 0x2b], [7, 3, 0x4c]], [[0, 0, 1]], [[0, 0, 0x1e]]]))
+  assert.equal(M.layerCountMismatch(keymap, corneV4.keyCount), null)
+  assert.equal(M.layerInfos(keymap, 0)[corneV4.keys.findIndex((k) => k.matrix.join() === "7,3")].key, "delete")
+  assert.deepEqual(M.visibleLayerIndexes(keymap.layers, keymap.emptyLayers), [0, 2])
+  assert.equal(keymap.live, true)
+  assert.equal(M.buildQmkKeymap(corneV4, viaJson([[]], { source: "saved", savedAt: "2026-01-02" })).savedAt, "2026-01-02")
+  assert.match(M.buildQmkKeymap(corneV4, viaJson([[]], { vial: 0 })).error, /too old/)
+  assert.match(M.buildQmkKeymap(corneV4, "").error, /no keymap/)
+})
+
+test("F13 bound under both of its names is one bind", () => {
+  const bind = (key) => ({ key, modmask: 68, has_description: true, description: "TablePlus" })
+  const list = M.parseHyprBinds([bind("F13"), bind("XF86Tools")])
+  assert.equal(list.length, 1)
+  assert.equal(list[0].key, "f13")
+})

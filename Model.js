@@ -44,6 +44,8 @@ var HYPR_ALIASES = {
   enter: "return", esc: "escape", page_up: "prior", pageup: "prior", page_down: "next", pagedown: "next",
   pgup: "prior", pgdn: "next", del: "delete", ins: "insert", bspc: "backspace", caps: "caps_lock",
   super: "super_l", ctrl: "control_l", control: "control_l", shift: "shift_l", alt: "alt_l",
+  // The names X gives F13 to F18.
+  xf86tools: "f13", xf86launch5: "f14", xf86launch6: "f15", xf86launch7: "f16", xf86launch8: "f17", xf86launch9: "f18",
   dot: "period", sys_req: "print", printscreen: "print", xf86audiomedia: "xf86audioplay"
 }
 
@@ -592,6 +594,137 @@ function classifyBinding(binding, layers) {
   return out
 }
 
+// ------------------------------------------------------- QMK (VIA and Vial)
+//
+// bin/via-read hands over the keymap as the 16-bit keycodes in the keyboard's
+// memory. The ranges are QMK's data/constants/keycodes, stable since VIA
+// protocol 12 and Vial protocol 6. Older firmware numbers them differently.
+
+// Basic keycodes (HID usages) to canonical names.
+var QMK_KEYS = (function() {
+  var t = {}
+  function run(start, names) { names.split(" ").forEach(function(n, i) { if (n !== "-") t[start + i] = n }) }
+  run(0x04, "a b c d e f g h i j k l m n o p q r s t u v w x y z 1 2 3 4 5 6 7 8 9 0")
+  run(0x28, "return escape backspace tab space minus equal bracketleft bracketright backslash backslash semicolon apostrophe grave comma period slash caps_lock")
+  run(0x3a, "f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 print scroll_lock pause insert home prior delete end next right left down up num_lock")
+  run(0x54, "kp_divide kp_multiply kp_subtract kp_add kp_enter kp_1 kp_2 kp_3 kp_4 kp_5 kp_6 kp_7 kp_8 kp_9 kp_0 kp_decimal less menu xf86poweroff kp_equal")
+  run(0x68, "f13 f14 f15 f16 f17 f18 f19 f20 f21 f22 f23 f24")
+  run(0x75, "help - - - redo undo xf86cut xf86copy xf86paste find xf86audiomute xf86audioraisevolume xf86audiolowervolume")
+  run(0xa5, "xf86poweroff xf86sleep xf86wakeup xf86audiomute xf86audioraisevolume xf86audiolowervolume xf86audionext xf86audioprev xf86audiostop xf86audioplay")
+  run(0xb0, "xf86eject xf86mail xf86calculator xf86explorer xf86search xf86homepage xf86back xf86forward xf86stop xf86reload xf86favorites xf86audioforward xf86audiorewind xf86monbrightnessup xf86monbrightnessdown")
+  return t
+})()
+
+var QMK_FUNCTIONS = {
+  0xcd: "Mouse ↑", 0xce: "Mouse ↓", 0xcf: "Mouse ←", 0xd0: "Mouse →", 0xd1: "Left click", 0xd2: "Right click",
+  0xd3: "Middle click", 0xd4: "Mouse back", 0xd5: "Mouse fwd", 0xd9: "Scroll ↑", 0xda: "Scroll ↓", 0xdb: "Scroll ←", 0xdc: "Scroll →",
+  0x7c00: "Boot", 0x7c01: "Reset", 0x7c03: "Clear EEPROM", 0x7c16: "Esc`", 0x7c53: "Rec 1", 0x7c54: "Rec 2", 0x7c55: "Rec stop",
+  0x7c56: "Play 1", 0x7c57: "Play 2", 0x7c58: "Leader", 0x7c59: "Lock", 0x7c73: "CapsW", 0x7c77: "Lower", 0x7c78: "Upper",
+  0x7c79: "Repeat", 0x7c7a: "Alt repeat", 0x7c7b: "Layer lock"
+}
+
+// QMK's five modifier bits (the fifth means the right hand side) to a mask.
+function maskFromQmk(bits) {
+  return (bits & 1 ? MOD_CTRL : 0) | (bits & 2 ? MOD_SHIFT : 0) | (bits & 4 ? MOD_ALT : 0) | (bits & 8 ? MOD_SUPER : 0)
+}
+
+// QMK users know the big combinations by name, and the names fit on a key.
+function shortModName(mask) {
+  if (mask === MOD_MASK) return "Hyper"
+  if (mask === (MOD_CTRL | MOD_ALT | MOD_SHIFT)) return "Meh"
+  return modName(mask)
+}
+
+// One QMK keycode, in the form classifyBinding() gives. A tap dance is drawn
+// as its single tap; what a double tap or hold sends is kept in extra.
+function classifyQmk(code, layers, tapDances) {
+  var out = { kind: "fn", key: "", code: 0, mods: 0, label: "", hold: "", holdMods: 0, extra: [] }
+  function layer(index, hold) { out.kind = "layer"; out.label = layerName(layers, index); out.hold = hold; return out }
+  function between(from, to) { return code >= from && code <= to }
+  function basic(kc, mods) {
+    if (kc >= 0xe0 && kc <= 0xe7) {
+      out.kind = "mod"
+      out.mods = mods | [MOD_CTRL, MOD_SHIFT, MOD_ALT, MOD_SUPER][(kc - 0xe0) % 4]
+      out.label = shortModName(out.mods)
+      return out
+    }
+    var key = QMK_KEYS[kc]
+    if (!key) { out.label = QMK_FUNCTIONS[kc] || "0x" + kc.toString(16); return out }
+    out.kind = "key"; out.key = key; out.mods = mods; out.code = usKeycode(key)
+    out.label = mods === MOD_SHIFT && SHIFTED_LABELS[key] ? SHIFTED_LABELS[key]
+              : (mods ? shortModName(mods) + "+" : "") + keyLabel(key)
+    return out
+  }
+
+  if (code === 0) { out.kind = "none"; return out }
+  if (code === 1) { out.kind = "trans"; out.label = "▽"; return out }
+  if (code <= 0xff) return basic(code, 0)
+  if (code <= 0x1fff) {
+    var held = maskFromQmk(code >> 8)
+    if (code & 0xff) return basic(code & 0xff, held)
+    out.kind = "mod"; out.mods = held; out.label = shortModName(held)
+    return out
+  }
+  if (between(0x2000, 0x3fff)) {
+    basic(code & 0xff, 0)
+    out.holdMods = maskFromQmk(code >> 8)
+    out.hold = shortModName(out.holdMods)
+    return out
+  }
+  if (between(0x4000, 0x4fff)) { basic(code & 0xff, 0); out.hold = layerName(layers, (code >> 8) & 15); return out }
+  if (between(0x5000, 0x51ff)) { layer((code >> 5) & 15, "+" + shortModName(maskFromQmk(code))); out.holdMods = maskFromQmk(code); return out }
+  if (between(0x5200, 0x521f)) return layer(code & 31, "go")
+  if (between(0x5220, 0x523f)) return layer(code & 31, "hold")
+  if (between(0x5240, 0x525f) || between(0x52e0, 0x52ff)) return layer(code & 31, "default")
+  if (between(0x5260, 0x527f)) return layer(code & 31, "toggle")
+  if (between(0x5280, 0x529f)) return layer(code & 31, "once")
+  if (between(0x52a0, 0x52bf)) {
+    out.kind = "mod"; out.mods = maskFromQmk(code); out.label = shortModName(out.mods); out.hold = "once"
+    return out
+  }
+  if (between(0x52c0, 0x52df)) return layer(code & 31, "hold/tap")
+  if (between(0x5700, 0x57ff)) {
+    var dance = (tapDances || [])[code & 0xff]
+    // A dance that names another dance would never end.
+    if (!dance || dance.some(function(c) { return c >= 0x5700 && c <= 0x57ff })) { out.label = "TD " + (code & 0xff); return out }
+    var tap = classifyQmk(dance[0], layers)
+    var notes = []
+    ;[[1, ""], [2, "2× "], [3, "tap+hold "]].forEach(function(way) {
+      if (!dance[way[0]]) return
+      var info = classifyQmk(dance[way[0]], layers)
+      if (!info.label) return
+      notes.push(way[1] + info.label)
+      if (way[0] === 1 && info.kind === "mod") tap.holdMods = info.mods
+      if (info.kind === "key") { info.label = way[1] + info.label; tap.extra.push(info) }
+    })
+    tap.hold = notes.join(" · ") || tap.hold
+    return tap
+  }
+  if (between(0x7700, 0x777f)) { out.label = "Macro " + (code & 0x7f); return out }
+  if (between(0x7800, 0x78ff)) { out.label = "Light"; return out }
+  if (between(0x7e00, 0x7fff)) { out.label = "Custom " + (code & 0x1ff); return out }
+  out.label = QMK_FUNCTIONS[code] || "0x" + code.toString(16)
+  return out
+}
+
+// The JSON from bin/via-read, with the keys put in the layout's order.
+// Layers that hold no key of their own are left out of the view.
+function buildQmkKeymap(layout, text) {
+  var data
+  try { data = JSON.parse(text) } catch (e) { data = null }
+  if (!data || !Array.isArray(data.layers) || !data.layers.length) return { error: "The keyboard sent no keymap." }
+  if (!(data.vial >= 6 || data.via >= 12)) return { error: "This keyboard's firmware is too old: it needs VIA protocol 12 or Vial protocol 6." }
+  var names = data.layers.map(function(_, i) { return { name: i ? "layer_" + i : "default_layer", label: i ? "Layer " + i : "Base" } })
+  var hidden = []
+  var layers = data.layers.map(function(codes, i) {
+    var own = layout.keys.map(function(k) { return codes[k.matrix[0] * data.cols + k.matrix[1]] || 0 })
+    if (i && own.every(function(c) { return c <= 1 })) hidden.push(names[i].name)
+    return { name: names[i].name, label: names[i].label, bindings: own.map(String),
+             infos: own.map(function(c) { return classifyQmk(c, names, data.tapDances) }) }
+  })
+  return { layers: layers, emptyLayers: hidden, live: data.source !== "saved", savedAt: data.savedAt || "" }
+}
+
 // ------------------------------------------------------------- Hyprland binds
 
 // Hyprland's bind list to [{ key, mods, description, mouse }]: global submap
@@ -601,6 +734,7 @@ function parseHyprBinds(json) {
   try { list = typeof json === "string" ? JSON.parse(json) : json } catch (e) { return [] }
   if (!Array.isArray(list)) return []
   var out = []
+  var seen = {}
   list.forEach(function(b) {
     if (!b || (b.submap && b.submap !== "")) return
     if (String(b.key || "").indexOf("switch:") === 0) return
@@ -615,6 +749,10 @@ function parseHyprBinds(json) {
       description = dispatcher + (b.arg && !/^\d+$/.test(String(b.arg)) ? " " + b.arg : "")
     }
     var code = Number(b.keycode) || (/^code:\d+$/.test(String(b.key)) ? Number(String(b.key).slice(5)) : 0)
+    // One action bound to both names of a key (F13 and XF86Tools) is one bind.
+    var same = [key, code, (Number(b.modmask) || 0) & MOD_MASK, description].join("|")
+    if (/^f1[3-8]$/.test(key) && seen[same]) return
+    seen[same] = true
     out.push({ id: out.length, key: key, code: code, mods: (Number(b.modmask) || 0) & MOD_MASK, description: description,
                described: !!(b.has_description && b.description), mouse: !!b.mouse })
   })
@@ -663,6 +801,19 @@ function baseLayerIndex(layers, preferred, visible) {
   return visible && visible.length ? visible[0] : 0
 }
 
+// Everything a physical key can send: its own key, then what a double tap
+// or hold sends (QMK tap dances).
+function keyInfos(info) {
+  return [info].concat(info.extra || []).filter(function(i) { return i.kind === "key" })
+}
+
+// The part of a physical key that sends this key.
+function infoSending(info, key, code) {
+  if (info.key === key || (code && info.code === code)) return info
+  var match = (info.extra || []).filter(function(i) { return i.key === key || (code && i.code === code) })
+  return match.length ? match[0] : info
+}
+
 // Classified keys of one layer, computed once per keymap.
 function layerInfos(keymap, index) {
   var layer = keymap.layers[index]
@@ -686,7 +837,10 @@ function buildLayer(keymap, layerIndex, baseIndex, bindIndex) {
       info = baseInfos[position]
       dimmed = true
     }
-    var binds = info.kind === "key" ? bindsForKey(bindIndex, info, info.mods) : []
+    var binds = []
+    keyInfos(info).forEach(function(i) {
+      bindsForKey(bindIndex, i, i.mods).forEach(function(b) { if (binds.indexOf(b) < 0) binds.push(b) })
+    })
     var combos = []
     binds.forEach(function(b) { if (combos.indexOf(b.mods) < 0) combos.push(b.mods) })
     return {
@@ -698,6 +852,7 @@ function buildLayer(keymap, layerIndex, baseIndex, bindIndex) {
       label: info.label,
       hold: info.hold || "",
       holdMods: info.holdMods || 0,
+      extra: info.extra || [],
       dimmed: dimmed,
       binds: binds,
       combos: sortCombos(combos),
@@ -710,10 +865,11 @@ function buildLayer(keymap, layerIndex, baseIndex, bindIndex) {
 function unreachableBinds(keymap, layerIndexes, binds) {
   var keys = {}, codes = {}
   layerIndexes.forEach(function(i) {
-    layerInfos(keymap, i).forEach(function(info) {
-      if (info.kind !== "key") return
-      keys[info.key] = true
-      if (info.code) codes[info.code] = true
+    layerInfos(keymap, i).forEach(function(physical) {
+      keyInfos(physical).forEach(function(info) {
+        keys[info.key] = true
+        if (info.code) codes[info.code] = true
+      })
     })
   })
   return binds.filter(function(b) { return b.code ? !codes[b.code] : !keys[b.key] })
@@ -730,19 +886,24 @@ function locateKey(keymap, layerIndexes, currentLayer, key, code, mods) {
   var byCode = !!keymap.standard && !!code
   var known = mods !== undefined && mods >= 0
   function positionsOn(index, strict) {
-    var best = -2, out = []
-    layerInfos(keymap, index).forEach(function(info, position) {
-      if (info.kind !== "key" || !(byCode ? info.code === code : info.key === key)) return
+    var best = -2, out = [], first = null
+    function consider(info, position, extra) {
+      if (!(byCode ? info.code === code : info.key === key)) return
       var implied = info.mods || 0
       var score = 0
       if (known) {
         if (implied & ~mods) { if (strict) return; score = -1 }
         else score = bitCount(implied)
       }
-      if (score > best) { best = score; out = [] }
-      if (score === best) out.push(position)
+      // A key of its own wins from a double tap.
+      if (extra) score -= 0.5
+      if (score > best) { best = score; out = []; first = info }
+      if (score === best && out.indexOf(position) < 0) out.push(position)
+    }
+    layerInfos(keymap, index).forEach(function(physical, position) {
+      keyInfos(physical).forEach(function(info) { consider(info, position, info !== physical) })
     })
-    return { score: best, positions: out }
+    return { score: best, positions: out, info: first }
   }
   var order = [currentLayer].concat(layerIndexes.filter(function(i) { return i !== currentLayer }))
   order = order.filter(function(i) { return layerIndexes.indexOf(i) >= 0 })
@@ -751,9 +912,9 @@ function locateKey(keymap, layerIndexes, currentLayer, key, code, mods) {
     var pick = null
     for (var i = 0; i < order.length; i++) {
       var found = positionsOn(order[i], passes[p])
-      if (found.positions.length && (!pick || found.score > pick.score)) pick = { layer: order[i], score: found.score, positions: found.positions }
+      if (found.positions.length && (!pick || found.score > pick.score)) pick = { layer: order[i], score: found.score, positions: found.positions, info: found.info }
     }
-    if (pick) return { layer: pick.layer, positions: pick.positions, info: layerInfos(keymap, pick.layer)[pick.positions[0]] }
+    if (pick) return { layer: pick.layer, positions: pick.positions, info: pick.info }
   }
   return null
 }
@@ -1125,6 +1286,9 @@ if (typeof module !== "undefined") {
     layerInfos: layerInfos,
     parseXkbKeymap: parseXkbKeymap,
     buildStandardKeymap: buildStandardKeymap,
+    classifyQmk: classifyQmk,
+    buildQmkKeymap: buildQmkKeymap,
+    infoSending: infoSending,
     parseXkbList: parseXkbList,
     visibleLayerIndexes: visibleLayerIndexes,
     baseLayerIndex: baseLayerIndex,

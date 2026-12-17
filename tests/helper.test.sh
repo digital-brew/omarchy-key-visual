@@ -54,4 +54,7 @@ for i in $(seq 1 12); do PICKED="$work/k$i.keymap" "$helper" pick corne & done
 wait
 check "overlapping picks keep the copy and its source together" 'cmp -s "$state/custom.keymap" "$(jq -r .custom.source "$state/state.json")"'
 
+"$helper" via ../../../etc/passwd >/dev/null 2>&1
+check "via refuses a layout id that is a path" '[[ $? -ne 0 ]]'
+
 exit $((fails > 0))

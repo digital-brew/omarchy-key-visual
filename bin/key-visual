@@ -8,6 +8,7 @@ SUBMAP="key-visual"
 INNER_SUBMAP="key-visual-inner"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/key-visual"
 STATE_FILE="$STATE_DIR/state.json"
+PLUGIN_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 CUSTOM_COPY="$STATE_DIR/custom.keymap"
 # Present while the window has stepped aside, so SUPER+H brings it back
 # instead of closing it.
@@ -28,6 +29,11 @@ Usage: key-visual <command>
   fetch <repo> <remote> Fetch the remote, quietly, with a timeout
   pick <layout-id>      Choose a .keymap file, copy it, and reopen the window
   reload                Copy the chosen custom keymap again from where it came from
+  via <layout-id>       Print the keymap in a QMK keyboard's memory as JSON, or the
+                        copy of the last read when the keyboard can't be read
+  via-connect <layout-id>
+                        Ask for access to the keyboard if needed (password prompt,
+                        lasts until it is unplugged), then reopen the window
   save-state <json>     Merge a JSON object's keys into the saved state
 EOF
 }
@@ -118,6 +124,41 @@ reload() {
   replace_file "$CUSTOM_COPY" <"$source"
 }
 
+via_read() {
+  local layout="$PLUGIN_DIR/layouts/$1.json" args
+  [[ "$1" =~ ^[A-Za-z0-9_-]+$ && -f "$layout" ]] || { echo "unknown keyboard: $1" >&2; return 1; }
+  read -ra args < <(jq -r '"\(.usb) \(.matrixRows) \(.matrixCols)"' "$layout")
+  "$PLUGIN_DIR/bin/via-read" "${args[@]}"
+}
+
+via() {
+  local id="${1:?layout id needed}" out status copy
+  copy="$STATE_DIR/via-$id.json"
+  # The read's error stays on stderr, for when there is no copy either.
+  out=$(via_read "$id"); status=$?
+  if (( status == 0 )); then
+    lock_state
+    replace_file "$copy" <<<"$out"
+    printf '%s\n' "$out"
+  elif [[ -f "$copy" ]]; then
+    jq -c --arg at "$(date -r "$copy" +%F)" '. + { source: "saved", savedAt: $at }' "$copy"
+  else
+    return "$status"
+  fi
+}
+
+# Linux keeps raw HID devices for root. This opens the keyboard's
+# configuration channel only, not the one that carries key presses.
+via_connect() {
+  local id="${1:?layout id needed}" device status
+  device=$(via_read "$id" 2>/dev/null); status=$?
+  if (( status == 4 )) && [[ "$device" =~ ^/dev/hidraw[0-9]+$ ]]; then
+    pkexec setfacl -m "u:$(id -un):rw" "$device"
+  fi
+  ( write_state --arg layout "$id" '.via = { layout: $layout } | .board = "via" | .pickedAt = now' )
+  reopen
+}
+
 reopen() {
   omarchy-shell shell toggle "$PLUGIN_ID" >/dev/null 2>&1
 }
@@ -138,6 +179,8 @@ case "${1:-}" in
   fetch) timeout 20 git -C "${2/#\~/$HOME}" fetch --quiet "$3" 2>/dev/null; true ;;
   pick) shift; pick "$@" ;;
   reload) reload ;;
+  via) shift; via "$@" ;;
+  via-connect) shift; via_connect "$@" ;;
   save-state) save_state "${2:-}" ;;
   -h|--help|help) usage ;;
   *) usage >&2; exit 1 ;;

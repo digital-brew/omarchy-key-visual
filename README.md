@@ -1,5 +1,7 @@
 # Key Visual
 
+> Fork of [CornillieJ/omarchy-key-visual](https://github.com/CornillieJ/omarchy-key-visual) that adds QMK keyboards with VIA or Vial firmware, starting with the Corne v4. It keeps the plugin id, so install one or the other.
+
 See every Hyprland keybind on a picture of your own keyboard. Each modifier combo gets its own colour, free keys stand out, and pressing any combo shows what it does without running it.
 
 An [Omarchy](https://omarchy.org) shell plugin. It works with ZMK split keyboards (Corne, Lily58, Sofle, Kyria, Ferris, or your own) and with ordinary full size, tenkeyless and 60% keyboards in any OS keyboard layout.
@@ -27,7 +29,7 @@ An [Omarchy](https://omarchy.org) shell plugin. It works with ZMK split keyboard
 ## Install
 
 ```sh
-omarchy plugin add https://github.com/CornillieJ/omarchy-key-visual --enable
+omarchy plugin add https://github.com/digital-brew/omarchy-key-visual --enable
 ```
 
 Then open it from a terminal:
@@ -78,6 +80,7 @@ Nothing beyond a standard Omarchy install with the Lua Hyprland config. It uses:
 
 - `hyprctl` (Hyprland) to read your binds and switch modes
 - `xkbcli` (libxkbcommon, a Hyprland dependency) for OS keyboard layouts
+- `python3`, `setfacl` and `pkexec`, only for QMK keyboards
 - `jq` and `git`, both part of Omarchy. git is only used if you point it at a ZMK config repo.
 
 The **Not mapped** list reads Omarchy's default binding files in `/usr/share/omarchy/default/hypr/bindings/`. On older Omarchy versions without them, that list is empty.
@@ -131,6 +134,21 @@ For keymaps that live in a ZMK config repo, list your boards in `~/.config/omarc
 - `hosts` picks the default board per machine.
 - `hiddenLayers` are skipped when you press Tab. Matching ignores case.
 - `baseLayer` is the layer the window opens on. Transparent keys on other layers show this layer's key, dimmed.
+
+### From a QMK keyboard (VIA or Vial)
+
+Pick **Keyboard…**, then your keyboard under **QMK keyboards**. There is no file to choose: the layers are read from the keyboard's memory each time the window opens, so a change made in VIA or Vial shows up by itself. Mod-taps, layer-taps, one-shot keys and Vial tap dances are shown. Macros are never read. Combos and key overrides aren't shown.
+
+Linux lets only root open this channel, so the first time you get a password prompt. The access covers the keyboard's configuration channel only, not the one that carries key presses, and lasts until the keyboard is unplugged or the PC restarts. After that the window shows the copy from the last read, and the reload button asks again. While access is open, any program you run can change the keyboard's keymap.
+
+To skip the prompt for good, add a udev rule. This one is for the Corne v4:
+
+```sh
+echo 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", ATTRS{modalias}=="usb:v4653p0004*in01", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-corne-v4-via.rules
+sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw
+```
+
+To add another keyboard, copy `layouts/corne-v4.json`: set `usb`, `matrixRows` and `matrixCols`, and give each key its place and its `matrix` row and column, all found in the keyboard's `keyboard.json` in QMK. It needs VIA protocol 12 or Vial protocol 6.
 
 ## Keyboards
 

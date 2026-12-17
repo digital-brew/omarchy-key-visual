@@ -1,8 +1,12 @@
 {
   "title": "Keybinds",
   "reload": "Reload from source",
+  "reloadVia": "Read the keymap from the keyboard again. May ask for your password",
+  "viaGroup": "QMK keyboards, read over USB (VIA or Vial)",
+  "viaLive": "Read from the keyboard",
+  "viaSaved": "Copy from %1, press 󰑓 to read the keyboard",
   "pickLayout": "Which keyboard?",
-  "pickLayoutHint": "Standard keyboards ask for your OS keyboard layout next. Split and custom boards open a file picker for your ZMK .keymap file.",
+  "pickLayoutHint": "Standard keyboards ask for your OS keyboard layout next. Split and custom boards open a file picker for your ZMK .keymap file. QMK keyboards are read over USB, which asks for your password.",
   "cancel": "Cancel",
   "notOnKeyboard": "Not on your keyboard",
   "noBinds": "No binds on this layer",

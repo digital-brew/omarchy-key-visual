@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Print the live keymap of a VIA-enabled QMK keyboard as JSON.
+
+Usage: via-read <vid:pid> <rows> <cols>     (vid and pid in hex)
+
+Asks for the protocol version, the layer count and the keymap over VIA's raw
+HID channel, and on Vial firmware for the tap dances too. It never changes the
+keyboard's settings and never reads macros, which may hold passwords. Only the configuration interface is opened, not the
+one that carries key presses.
+
+Exit codes: 0 fine, 1 failed, 3 keyboard not found, 4 no permission (the
+device path is on stdout).
+"""
+import fcntl
+import glob
+import json
+import os
+import select
+import sys
+import time
+
+PACKET = 32
+CHUNK = 28
+VIA_USAGE = b"\x06\x60\xff\x09\x61"  # usage page 0xFF60, usage 0x61
+GET_PROTOCOL, GET_LAYER_COUNT, GET_KEYMAP = 0x01, 0x11, 0x12
+VIAL, VIAL_KEYBOARD_ID, VIAL_ENTRY = 0xFE, 0x00, 0x0D
+ENTRY_COUNTS, ENTRY_TAP_DANCE = 0x00, 0x01
+
+
+def find_device(vid, pid):
+    for path in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+        try:
+            with open(path + "/device/uevent") as f:
+                ids = [l.strip().split("=", 1)[1] for l in f if l.startswith("HID_ID=")]
+            with open(path + "/device/report_descriptor", "rb") as f:
+                descriptor = f.read()
+        except OSError:
+            continue
+        if not ids:
+            continue
+        _bus, v, p = (int(part, 16) for part in ids[0].split(":"))
+        if (v, p) == (vid, pid) and descriptor.startswith(VIA_USAGE):
+            return "/dev/" + os.path.basename(path)
+    return None
+
+
+class Via:
+    def __init__(self, path):
+        self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+        # Two readers at once would take each other's answers.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError("the keyboard is busy")
+                time.sleep(0.05)
+
+    def ask_vial(self, *command):
+        """Vial answers without repeating the command. None: not Vial."""
+        while select.select([self.fd], [], [], 0)[0]:
+            os.read(self.fd, PACKET)
+        os.write(self.fd, b"\x00" + bytes((VIAL,) + command).ljust(PACKET, b"\x00"))
+        if not select.select([self.fd], [], [], 0.5)[0]:
+            return None
+        answer = os.read(self.fd, PACKET)
+        # Plain VIA marks the unknown command, or sends it back as it was.
+        return None if answer[0] in (0xFF, VIAL) else answer
+
+    def ask(self, *command):
+        """Send one command; the answer repeats it, followed by the data."""
+        head = bytes(command)
+        for _attempt in range(3):
+            os.write(self.fd, b"\x00" + head.ljust(PACKET, b"\x00"))
+            deadline = time.monotonic() + 0.5
+            while (left := deadline - time.monotonic()) > 0:
+                if not select.select([self.fd], [], [], left)[0]:
+                    break
+                answer = os.read(self.fd, PACKET)
+                if answer[:1] == b"\xff":
+                    raise RuntimeError("the keyboard does not support VIA command 0x%02x" % head[0])
+                if answer.startswith(head):
+                    return answer[len(head):]
+        raise TimeoutError("the keyboard did not answer")
+
+
+def read_tap_dances(via):
+    """[[tap, hold, double tap, tap then hold], ...] as keycodes."""
+    counts = via.ask_vial(VIAL_ENTRY, ENTRY_COUNTS)
+    out = []
+    for index in range(counts[0] if counts else 0):
+        answer = via.ask_vial(VIAL_ENTRY, ENTRY_TAP_DANCE, index)
+        if not answer or answer[0] != 0:
+            break
+        out.append([int.from_bytes(answer[i:i + 2], "little") for i in (1, 3, 5, 7)])
+    return out
+
+
+def read_keymap(via, rows, cols):
+    version = int.from_bytes(via.ask(GET_PROTOCOL)[:2], "big")
+    count = via.ask(GET_LAYER_COUNT)[0]
+    total = count * rows * cols * 2
+    data = b""
+    while len(data) < total:
+        size = min(CHUNK, total - len(data))
+        data += via.ask(GET_KEYMAP, len(data) >> 8, len(data) & 0xFF, size)[:size]
+    codes = [int.from_bytes(data[i:i + 2], "big") for i in range(0, total, 2)]
+    per_layer = rows * cols
+    vial = via.ask_vial(VIAL_KEYBOARD_ID)
+    return {"via": version, "vial": int.from_bytes(vial[:4], "little") if vial else 0,
+            "tapDances": read_tap_dances(via) if vial else [], "rows": rows, "cols": cols,
+            "layers": [codes[i:i + per_layer] for i in range(0, len(codes), per_layer)]}
+
+
+def main(argv):
+    try:
+        vid, pid = (int(part, 16) for part in argv[1].split(":"))
+        rows, cols = int(argv[2]), int(argv[3])
+    except (IndexError, ValueError):
+        print(__doc__.strip(), file=sys.stderr)
+        return 1
+    path = find_device(vid, pid)
+    if not path:
+        print("keyboard %04x:%04x is not connected, or has no VIA support" % (vid, pid), file=sys.stderr)
+        return 3
+    try:
+        print(json.dumps(read_keymap(Via(path), rows, cols), separators=(",", ":")))
+    except PermissionError:
+        print(path)
+        print("no permission to open " + path, file=sys.stderr)
+        return 4
+    except (OSError, RuntimeError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
