@@ -2,14 +2,23 @@
   "schemaVersion": 1,
   "id": "jeffrey.key-visual",
   "name": "Key Visual",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "author": "Jeffrey Cornillie",
   "description": "See your Hyprland keybinds on a picture of your keyboard, ZMK or QMK split, or standard, layer by layer: free keys, every modifier combo in its own colour, search, a trainer, and press any combo to find what it does",
   "kinds": [
-    "overlay"
+    "overlay",
+    "bar-widget"
   ],
   "keepLoaded": true,
   "entryPoints": {
-    "overlay": "KeyVisual.qml"
+    "overlay": "KeyVisual.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Key Visual",
+    "description": "Opens the picture of your keyboard with its keybinds",
+    "category": "Compositor",
+    "allowMultiple": false,
+    "defaultSection": "right"
   }
 }

@@ -50,6 +50,14 @@ o.bind("SUPER + H", "Keybinds visual", os.getenv("HOME") .. "/.config/omarchy/pl
 
 Pressing the same key again closes the window, or brings it back from the corner after Try binds. Keep "Key Visual" or "Keybinds visual" in the description: the corner hint uses it to name your key.
 
+### Open it from the bar
+
+The plugin has a bar icon. `--section` picks where it goes: `left`, `center`, `right` or `tray` (the drawer).
+
+```sh
+omarchy plugin enable jeffrey.key-visual --section tray
+```
+
 ### Add it to the Omarchy menu
 
 Add this to `~/.config/omarchy/extensions/omarchy-menu.jsonc`:
